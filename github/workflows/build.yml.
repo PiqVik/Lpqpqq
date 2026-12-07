@@ -1,0 +1,205 @@
+name: Build DAOT Wheel Mod
+on: [workflow_dispatch, push]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Generate Fabric 1.21.1 Project & Build JAR
+        run: |
+          mkdir -p src/main/java/com/daotwheel src/main/resources gradle/wrapper
+
+          cat << 'EOF' > build.gradle
+          plugins {
+            id 'fabric-loom' version '1.7-SNAPSHOT'
+          }
+          version = '1.0.0'
+          group = 'com.daotwheel'
+          base { archivesName = 'daot-wheel' }
+          dependencies {
+            minecraft "com.mojang:minecraft:1.21.1"
+            mappings "net.fabricmc:yarn:1.21.1+build.3:v2"
+            modImplementation "net.fabricmc:fabric-loader:0.16.5"
+            modImplementation "net.fabricmc.fabric-api:fabric-api:0.104.0+1.21.1"
+          }
+          java { sourceCompatibility = JavaVersion.VERSION_21; targetCompatibility = JavaVersion.VERSION_21 }
+          EOF
+
+          cat << 'EOF' > settings.gradle
+          pluginManagement {
+            repositories {
+              maven { name = 'Fabric'; url = 'https://maven.fabricmc.net/' }
+              mavenCentral()
+              gradlePluginPortal()
+            }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/resources/fabric.mod.json
+          {
+            "schemaVersion": 1,
+            "id": "daot-wheel",
+            "version": "1.0.0",
+            "name": "DAOT Nine Titans Wheel",
+            "description": "Unlock and switch between the Nine Titans in Danny's AOT",
+            "environment": "client",
+            "entrypoints": { "client": [ "com.daotwheel.DaotWheelMod" ] },
+            "depends": { "fabricloader": ">=0.16.0", "minecraft": "~1.21.1", "java": ">=21", "fabric-api": "*" }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/com/daotwheel/DaotWheelMod.java
+          package com.daotwheel;
+
+          import net.fabricmc.api.ClientModInitializer;
+          import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+          import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+          import net.fabricmc.loader.api.FabricLoader;
+          import net.minecraft.client.MinecraftClient;
+          import net.minecraft.client.option.KeyBinding;
+          import net.minecraft.client.util.InputUtil;
+          import net.minecraft.item.Item;
+          import net.minecraft.item.Items;
+          import net.minecraft.nbt.NbtCompound;
+          import org.lwjgl.glfw.GLFW;
+          import java.nio.file.*;
+          import java.util.*;
+
+          public class DaotWheelMod implements ClientModInitializer {
+              public static KeyBinding openWheelKey;
+              public static final Set<String> UNLOCKED_TITANS = new HashSet<>();
+              public static String currentTitan = "none";
+              private static final Path SAVE_FILE = FabricLoader.getInstance().getConfigDir().resolve("daot_unlocked_titans.txt");
+
+              public static final List<TitanEntry> ALL_TITANS = List.of(
+                  new TitanEntry("attack", "ATTACK", Items.IRON_SWORD),
+                  new TitanEntry("armored", "ARMORED", Items.SHIELD),
+                  new TitanEntry("female", "FEMALE", Items.DIAMOND),
+                  new TitanEntry("beast", "BEAST", Items.COBBLESTONE),
+                  new TitanEntry("jaw", "JAW", Items.GHAST_TEAR),
+                  new TitanEntry("cart", "CART", Items.CHEST_MINECART),
+                  new TitanEntry("warhammer", "WAR HAMMER", Items.MACE),
+                  new TitanEntry("colossal", "COLOSSAL", Items.BLAZE_POWDER),
+                  new TitanEntry("founding", "FOUNDING", Items.NETHER_STAR)
+              );
+
+              @Override
+              public void onInitializeClient() {
+                  loadUnlocked();
+                  openWheelKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                      "key.daotwheel.open", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_MINUS, "category.daotwheel"
+                  ));
+                  ClientTickEvents.END_CLIENT_TICK.register(client -> {
+                      if (client.player == null) return;
+                      String nbt = client.player.writeNbt(new NbtCompound()).toString().toLowerCase();
+                      for (TitanEntry t : ALL_TITANS) {
+                          if (nbt.contains("shifter") && nbt.contains(t.id)) {
+                              currentTitan = t.id;
+                              if (UNLOCKED_TITANS.add(t.id)) saveUnlocked();
+                          }
+                      }
+                      while (openWheelKey.wasPressed()) {
+                          client.setScreen(new TitanWheelScreen());
+                      }
+                  });
+              }
+
+              public static void selectTitan(String titanId) {
+                  MinecraftClient client = MinecraftClient.getInstance();
+                  if (client.player != null && UNLOCKED_TITANS.contains(titanId)) {
+                      currentTitan = titanId;
+                      client.player.networkHandler.sendChatCommand("daot shifter set @s " + titanId);
+                  }
+              }
+
+              public static void loadUnlocked() {
+                  try {
+                      if (Files.exists(SAVE_FILE)) {
+                          UNLOCKED_TITANS.clear();
+                          UNLOCKED_TITANS.addAll(Files.readAllLines(SAVE_FILE));
+                      }
+                  } catch (Exception ignored) {}
+              }
+
+              public static void saveUnlocked() {
+                  try { Files.write(SAVE_FILE, UNLOCKED_TITANS); } catch (Exception ignored) {}
+              }
+
+              public record TitanEntry(String id, String displayName, Item icon) {}
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/com/daotwheel/TitanWheelScreen.java
+          package com.daotwheel;
+
+          import net.minecraft.client.gui.DrawContext;
+          import net.minecraft.client.gui.screen.Screen;
+          import net.minecraft.client.gui.screen.ingame.InventoryScreen;
+          import net.minecraft.item.ItemStack;
+          import net.minecraft.text.Text;
+
+          public class TitanWheelScreen extends Screen {
+              public TitanWheelScreen() { super(Text.literal("Nine Titans")); }
+
+              @Override
+              public void render(DrawContext context, int mouseX, int mouseY, float delta) {
+                  context.fill(0, 0, this.width, this.height, 0x88000000);
+                  int cx = this.width / 2, cy = this.height / 2, r = 95;
+                  context.drawCenteredTextWithShadow(this.textRenderer, "NINE TITANS (" + DaotWheelMod.UNLOCKED_TITANS.size() + "/9)", cx, cy - 145, 0xFFFFD700);
+
+                  if (this.client != null && this.client.player != null) {
+                      InventoryScreen.drawEntity(context, cx - 30, cy - 45, cx + 30, cy + 45, 32, 0.0625F, mouseX, mouseY, this.client.player);
+                  }
+                  context.drawCenteredTextWithShadow(this.textRenderer, DaotWheelMod.currentTitan.toUpperCase() + " TITAN", cx, cy + 52, 0xFF55FFFF);
+
+                  int count = DaotWheelMod.ALL_TITANS.size();
+                  for (int i = 0; i < count; i++) {
+                      DaotWheelMod.TitanEntry t = DaotWheelMod.ALL_TITANS.get(i);
+                      double a = Math.toRadians((360.0 / count) * i - 90);
+                      int sx = cx + (int)(Math.cos(a) * r), sy = cy + (int)(Math.sin(a) * r);
+                      boolean unlocked = DaotWheelMod.UNLOCKED_TITANS.contains(t.id());
+                      boolean hover = Math.abs(mouseX - sx) <= 22 && Math.abs(mouseY - sy) <= 22;
+
+                      context.fill(sx - 22, sy - 22, sx + 22, sy + 22, unlocked ? (hover ? 0xFFFFFFFF : 0xFF3399FF) : 0xFF444444);
+                      context.fill(sx - 20, sy - 20, sx + 20, sy + 20, unlocked ? 0xCC1E2430 : 0xAA111111);
+                      context.drawItem(new ItemStack(t.icon()), sx - 8, sy - 8);
+                      context.drawCenteredTextWithShadow(this.textRenderer, t.displayName(), sx, sy + 25, unlocked ? 0xFFFFFFFF : 0xFF777777);
+                  }
+                  super.render(context, mouseX, mouseY, delta);
+              }
+
+              @Override
+              public boolean mouseClicked(double mouseX, double mouseY, int button) {
+                  int cx = this.width / 2, cy = this.height / 2, r = 95, count = DaotWheelMod.ALL_TITANS.size();
+                  for (int i = 0; i < count; i++) {
+                      DaotWheelMod.TitanEntry t = DaotWheelMod.ALL_TITANS.get(i);
+                      double a = Math.toRadians((360.0 / count) * i - 90);
+                      int sx = cx + (int)(Math.cos(a) * r), sy = cy + (int)(Math.sin(a) * r);
+                      if (Math.abs(mouseX - sx) <= 22 && Math.abs(mouseY - sy) <= 22 && DaotWheelMod.UNLOCKED_TITANS.contains(t.id())) {
+                          DaotWheelMod.selectTitan(t.id());
+                          this.close();
+                          return true;
+                      }
+                  }
+                  return super.mouseClicked(mouseX, mouseY, button);
+              }
+
+              @Override
+              public boolean shouldPause() { return false; }
+          }
+          EOF
+
+          gradle wrapper --gradle-version 8.8
+          ./gradlew build
+
+      - name: Upload Compiled JAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: daot-wheel-mod
+          path: build/libs/daot-wheel-1.0.0.jar
